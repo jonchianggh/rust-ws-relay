@@ -171,7 +171,7 @@ type Ws = hyper_tungstenite::WebSocketStream<TokioIo<hyper::upgrade::Upgraded>>;
 async fn dispatch(
     ws: Ws,
     inbound: &Inbound,
-    cfg: &Config,
+    cfg: &Arc<Config>,
     peer: std::net::SocketAddr,
 ) -> anyhow::Result<()> {
     match &inbound.protocol {

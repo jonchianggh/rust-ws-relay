@@ -2,12 +2,14 @@
 
 use crate::addr;
 use crate::config::{Config, ShadowsocksConfig, Socks5Config, VlessConfig};
+use crate::mux;
 use crate::proto::{shadowsocks as ss, socks5, vless};
 use crate::wsbytes::WsByteStream;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tracing::info;
+use tracing::{debug, info};
 
 type Ws = hyper_tungstenite::WebSocketStream<hyper_util::rt::TokioIo<hyper::upgrade::Upgraded>>;
 
@@ -152,12 +154,49 @@ pub async fn socks5(
 pub async fn shadowsocks(
     ws: Ws,
     cfg_s: &ShadowsocksConfig,
-    cfg: &Config,
+    cfg: &Arc<Config>,
     peer: SocketAddr,
 ) -> anyhow::Result<()> {
-    let (method, key) = ss::resolve(&cfg_s.method, &cfg_s.password)?;
+    // Validate the method/password before reading anything.
+    ss::resolve(&cfg_s.method, &cfg_s.password)?;
     let mut stream = WsByteStream::new(ws);
 
+    // Sniff the first bytes: v2ray-plugin with mux on (mihomo's default when
+    // `mux` is absent) wraps the Shadowsocks stream in Mux.Cool frames.
+    let mut head = [0u8; mux::SNIFF_LEN];
+    tokio::time::timeout(
+        Duration::from_secs(cfg.handshake_timeout_secs),
+        stream.read_exact(&mut head),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("shadowsocks handshake timed out"))??;
+    let stream = mux::Prefixed::new(head.to_vec(), stream);
+
+    if mux::looks_like_mux(&head) {
+        debug!(peer = %peer, "shadowsocks over mux.cool");
+        let cfg_s = Arc::new(cfg_s.clone());
+        let cfg2 = cfg.clone();
+        return mux::serve(stream, cfg.idle_timeout_secs, move |sub| {
+            let (cfg_s, cfg) = (cfg_s.clone(), cfg2.clone());
+            async move { shadowsocks_session(sub, &cfg_s, &cfg, peer).await }
+        })
+        .await;
+    }
+    shadowsocks_session(stream, cfg_s, cfg, peer).await
+}
+
+/// One Shadowsocks stream: a whole WebSocket connection, or one Mux.Cool
+/// sub-session of it.
+async fn shadowsocks_session<S>(
+    mut stream: S,
+    cfg_s: &ShadowsocksConfig,
+    cfg: &Config,
+    peer: SocketAddr,
+) -> anyhow::Result<()>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let (method, key) = ss::resolve(&cfg_s.method, &cfg_s.password)?;
     let accepted = tokio::time::timeout(
         Duration::from_secs(cfg.handshake_timeout_secs),
         ss::accept(&mut stream, method, &key),
@@ -204,8 +243,8 @@ pub async fn shadowsocks(
 
 /// Pipe a Shadowsocks session (decrypting client chunks, encrypting replies)
 /// to any byte-stream upstream: a TCP socket or the UoT pipe.
-async fn ss_pipe<U>(
-    stream: WsByteStream<Ws>,
+async fn ss_pipe<S, U>(
+    stream: S,
     mut reader: ss::crypto::SsReader,
     mut writer: ss::crypto::SsWriter,
     leftover: Vec<u8>,
@@ -213,6 +252,7 @@ async fn ss_pipe<U>(
     idle_secs: u64,
 ) -> anyhow::Result<()>
 where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     U: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     let (mut up_r, mut up_w) = tokio::io::split(upstream);
