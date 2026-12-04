@@ -7,6 +7,7 @@
 mod addr;
 mod config;
 mod decoy;
+mod mux;
 mod proto;
 mod relay;
 mod server;

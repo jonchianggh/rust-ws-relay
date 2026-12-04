@@ -150,7 +150,7 @@ Hostnames come from `domain` (or the request's `Host` when unset), port 443. SOC
 Tested end-to-end with **Xray-core** using a `ws` transport for every protocol:
 
 - **VLESS:** standard `vless://` link (`type=ws`, `security=tls`, `path=<your path>`).
-- **Shadowsocks:** any client whose Shadowsocks outbound supports a WebSocket transport (Xray, sing-box). `links` prints SIP002 links using the `v2ray-plugin` convention with `mux=0`, which v2rayN, NekoBox and Shadowrocket import.
+- **Shadowsocks:** any client whose Shadowsocks outbound supports a WebSocket transport (Xray, sing-box). `links` prints SIP002 links using the `v2ray-plugin` convention with `mux=0`, which v2rayN, NekoBox and Shadowrocket import. Clients that leave v2ray-plugin's mux on also work: the relay detects Mux.Cool framing on the first bytes of a Shadowsocks WebSocket (mihomo/Clash Meta turns mux on whenever `mux` is missing from `plugin-opts`, as some subscription converters output) and runs each TCP sub-session as its own Shadowsocks stream. Mux UDP sub-sessions are refused; use `udp-over-tcp` for UDP.
 - **SOCKS5:** Xray's `socks` outbound with `streamSettings.network = "ws"`, or any SOCKS-over-WebSocket client.
 
 Example Xray outbound (Shadowsocks 2022 over WebSocket):
